@@ -12,6 +12,7 @@
 // (src/engine/species.js), with the library for comparison.
 
 import { escapeHtml as esc } from './editor-status.js';
+import { generateFromPython } from './python.js';
 import { safeGet, safeSet } from './storage.js';
 import { compile, mulberry32, roundPoints, smoothPoints, speciesAxes, speciesHint, inLibraryFor, pushOff } from '../src/engine/index.js';
 import { WARRIOR_COLORS } from './arena.js';
@@ -44,7 +45,7 @@ export function initLadder(ctx) {
   let job = null;          // the match runner currently going, if any
 
   const compileMember = (m) => {
-    m.compiled ??= compile(m.source, m.language, ctx.settings());
+    m.compiled ??= m.redcode !== undefined ? compile(m.redcode, 'redcode', ctx.settings()) : compile(m.source, m.language, ctx.settings());
     return m.compiled;
   };
   const key = (a, b) => `${a}|${b}`;
@@ -174,7 +175,33 @@ export function initLadder(ctx) {
   const roundsWanted = () => Math.max(2, Math.min(200, parseInt($('ladderRounds').value, 10) || 20));
 
   // Matches between members that have never played (a fresh ladder, or a reset).
-  function fillGaps(then) {
+  async function fillGaps(then) {
+    const legacy = ladder.members.filter(m => m.language === 'python' && m.redcode === undefined);
+    if (legacy.length) {
+      const current = ladder;
+      const task = { cancel: false };
+      job = task;
+      render('Restoring Python ladder entries.');
+      try {
+        for (const member of legacy) {
+          const redcode = await generateFromPython(member.source, ctx.settings());
+          if (task.cancel || job !== task || current !== ladder || current.rules !== rulesKey(ctx.settings())) return;
+          member.redcode = redcode;
+        }
+        save();
+      } catch (error) {
+        render(`Could not restore Python ladder entry: ${esc(error.message)}`);
+        return;
+      } finally {
+        if (job === task) {
+          job = null;
+          if (current !== ladder || current.rules !== rulesKey(ctx.settings())) {
+            ladder = load();
+            if ($('ladderCard').open) fillGaps();
+          } else render(task.cancel ? 'Stopped.' : undefined);
+        }
+      }
+    }
     const pairs = [];
     for (let i = 0; i < ladder.members.length; i++) for (let j = i + 1; j < ladder.members.length; j++) {
       const a = ladder.members[i], b = ladder.members[j];
@@ -189,7 +216,7 @@ export function initLadder(ctx) {
     if (job) { job.cancel = true; job.pool?.close(); return; }
     const slot = ctx.activeSlot();
     if (!slot?.compiled?.ok) return;
-    const w = slot.compiled;
+    const { compiled: w, source, language } = slot;
     const id = `you:${hash(slot.language + '\n' + slot.source)}`;
     if (ladder.members.some((m) => m.id === id)) { render(`${esc(w.name)} is already on the ladder, unchanged.`); return; }
     fillGaps(() => {
@@ -201,7 +228,8 @@ export function initLadder(ctx) {
         results: Object.fromEntries(Object.entries(ladder.results).filter(([k]) => k.startsWith(`${old.id}|`) || k.endsWith(`|${old.id}`))),
       };
       if (old) removeMember(old);
-      const me = { id, name: w.name, language: slot.language, source: slot.source, origin: 'you', age: 0, compiled: w };
+      const me = { id, name: w.name, language, source, origin: 'you', age: 0, compiled: w,
+        ...(language === 'python' ? { redcode: w.redcode } : {}) };
       const pairs = ladder.members.filter((m) => compileMember(m).ok).map((m) => [me, m]);
       render(`${esc(w.name)} is playing ${pairs.length} warriors…`);
       ladder.members.push(me);
@@ -259,8 +287,8 @@ export function initLadder(ctx) {
   return {
     refresh: () => {
       if (job && ladder.rules !== rulesKey(ctx.settings())) { job.cancel = true; job.pool?.close(); }
-      if (!ladder || !$('ladderCard').open) return;
-      if (!job && ladder.rules !== rulesKey(ctx.settings())) { ladder = load(); render(''); fillGaps(); return; }
+      if (!$('ladderCard').open) return;
+      if (!job && (!ladder || ladder.rules !== rulesKey(ctx.settings()))) { ladder = load(); render(''); fillGaps(); return; }
       render();
     },
   };

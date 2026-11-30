@@ -10,6 +10,24 @@ import { RULESETS } from '../src/engine/constants.js';
 import { handleDiscord, sendToBattleOrigin } from '../worker/discord.js';
 import { publicStandings, readStandings, submitToHill } from '../worker/discord-hills.js';
 
+function hillDatabase(rows) {
+  return { prepare: sql => ({ bind: (...args) => ({
+    first: async () => {
+      const row = rows.get(args[0]);
+      if (!row) return null;
+      return sql.startsWith('SELECT version, standings') ? { version: row.version, standings: row.standings } : { ...row };
+    },
+    run: async () => {
+      const [hill, version] = args.slice(-2);
+      const row = rows.get(hill);
+      if (row.version !== version) return { meta: { changes: 0 } };
+      if (sql.startsWith('UPDATE discord_hills SET standings')) row.standings = args[0];
+      else Object.assign(row, { version: version + 1, state: args[0], standings: args[1] });
+      return { meta: { changes: 1 } };
+    },
+  }) }) };
+}
+
 test('Discord verifies requests, acknowledges matches, and posts CLI-equivalent results', { timeout: 10000 }, async () => {
   const { publicKey, privateKey } = generateKeyPairSync('ed25519');
   const applicationId = '123456789012345678';
@@ -106,15 +124,7 @@ test('Discord verifies requests, acknowledges matches, and posts CLI-equivalent 
 
   const initial = () => ({ version: 0, state: JSON.stringify({ revision: 1, entries: [], matches: [], receipts: [] }) });
   const rows = new Map([['nano', initial()], ['tiny', initial()]]);
-  const db = { prepare: () => ({ bind: (...args) => ({
-    first: async () => ({ ...rows.get(args[0]) }),
-    run: async () => {
-      const [state, hill, version] = args;
-      if (rows.get(hill).version !== version) return { meta: { changes: 0 } };
-      rows.set(hill, { version: version + 1, state });
-      return { meta: { changes: 1 } };
-    },
-  }) }) };
+  const db = hillDatabase(rows);
   const score = async (hill, attachment, members) =>
     (await request({ hill, attachment, members }, true, '/internal/hill-match')).body;
 
@@ -200,15 +210,7 @@ test('a hill stored under an older scoring revision starts empty and is replaced
   const entry = { id: 'old', name: 'Old King', source: 'MOV 0, 1', joined: 0 };
   const stored = { version: 7, state: JSON.stringify({ revision: 0, entries: [entry], matches: [], receipts: [{ id: 'x', content: 'old' }] }) };
   const rows = new Map([['nano', stored]]);
-  const db = { prepare: () => ({ bind: (...args) => ({
-    first: async () => ({ ...rows.get(args[0]) }),
-    run: async () => {
-      const [state, hill, version] = args;
-      if (rows.get(hill).version !== version) return { meta: { changes: 0 } };
-      rows.set(hill, { version: version + 1, state });
-      return { meta: { changes: 1 } };
-    },
-  }) }) };
+  const db = hillDatabase(rows);
   const warn = console.warn, info = console.info;
   console.warn = console.info = () => {};
   try {
@@ -246,7 +248,7 @@ test('standings carry the author from ;author, and none for older or anonymous e
     { id: 'b', name: 'Old entry', source: '', joined: 1 },
     { id: 'c', name: 'Nobody', author: 'Anonymous', source: '', joined: 2 },
   ] };
-  const db = { prepare: () => ({ bind: () => ({ first: async () => ({ version: 3, state: JSON.stringify(state) }) }) }) };
+  const db = hillDatabase(new Map([['nano', { version: 3, state: JSON.stringify(state) }]]));
   assert.deepEqual((await readStandings(db, 'nano')).map(({ name, author }) => [name, author]), [['Signed', 'Ada'], ['Old entry', ''], ['Nobody', '']]);
   const page = await (await publicStandings(new Request('https://battle.zorewar.app/ladder/nano'), db)).text();
   assert.match(page, /Signed <span class="by">by Ada<\/span>/);

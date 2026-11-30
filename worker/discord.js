@@ -1,10 +1,11 @@
+import { deliverDiscordReply } from '../src/engine/discord-reply.js';
 import { HILLS } from '../src/engine/discord-hills.js';
 import { discordConfigured, isSnowflake, verifyDiscordSignature } from '../src/engine/discord-verify.js';
 import { readStandings, standingsMessage, submitToHill } from './discord-hills.js';
 
 const ENDPOINT = '/api/discord/interactions';
 const MAX_BODY = 64 * 1024;
-const DISCORD_API = 'https://discord.com/api/v10';
+
 
 async function readBody(request) {
   const bytes = new Uint8Array(MAX_BODY);
@@ -38,15 +39,9 @@ async function finishDeferred(interaction, forwarded, send, observation) {
 }
 
 async function postResult(interaction, content, observation) {
-  const callback = await fetch(`${DISCORD_API}/webhooks/${interaction.application_id}/${encodeURIComponent(interaction.token)}/messages/@original`, {
-    method: 'PATCH',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ content, allowed_mentions: { parse: [] } }),
-    signal: AbortSignal.timeout(4000),
-  });
-  const log = callback.ok ? console.info : console.warn;
-  log({ event: 'discord_reply', ...observation, status: callback.status });
-  await callback.body?.cancel();
+  const status = await deliverDiscordReply(interaction.application_id, interaction.token, content);
+  const log = status >= 200 && status < 300 ? console.info : console.warn;
+  log({ event: 'discord_reply', ...observation, status });
 }
 
 export async function handleDiscord(request, env, ctx, send) {

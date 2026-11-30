@@ -189,24 +189,48 @@ addEventListener('pagehide', () => { if (saveTimer) saveSlots(); });
 document.addEventListener('visibilitychange', () => { if (document.hidden && saveTimer) saveSlots(); });
 function saveSlots() {
   clearTimeout(saveTimer); saveTimer = 0;
+  if (state.preview) return;
   safeSet(STORAGE_KEY, state.slots.map(({ language, source, libFile, origin, edited }) => ({ language, source, libFile, origin, edited })));
 }
 
 // ---------------------------------------------------------------- library
 
-async function loadLibrary() {
-  const get = async (url) => {
-    const r = await fetch(url);
-    if (!r.ok) throw new Error(`${url}: HTTP ${r.status}`);   // not an error page as warrior source
-    return r;
-  };
-  const list = await (await get('../warriors/index.json')).json();
-  await Promise.all(list.map(async (entry) => {
-    entry.source = await (await get(`../warriors/${entry.file}`)).text();
+let catalog = [];
+const pendingSources = new Map();
+
+async function loadSources(files) {
+  const wanted = new Set(files);
+  const results = await Promise.allSettled(catalog.filter(e => wanted.has(e.file)).map(entry => {
+    if (entry.source !== undefined) return;
+    if (!pendingSources.has(entry.file)) {
+      const request = fetch(`../warriors/${entry.file}`).then(async response => {
+        if (!response.ok) throw new Error(`${entry.file}: HTTP ${response.status}`);
+        entry.source = await response.text();
+      }).finally(() => pendingSources.delete(entry.file));
+      pendingSources.set(entry.file, request);
+    }
+    return pendingSources.get(entry.file);
   }));
-  state.library = list;
-  renderLibrarySelect();
-  refreshLibraryFit();
+  state.library = catalog.filter(entry => entry.source !== undefined);
+  return results.filter(result => result.status === 'rejected');
+}
+
+let loadingPanels;
+async function prepareLibraryPanels() {
+  if (!loadingPanels) loadingPanels = (async () => {
+    const failures = await loadSources(catalog.map(entry => entry.file));
+    refreshLibraryFit();
+    renderLibrarySelect();
+    if (failures.length) {
+      const message = `Could not load ${failures.length} library files. Reopen the panel to retry.`;
+      $('ladderStatus').textContent = $('speciesInfo').textContent = message;
+      log(message);
+      return;
+    }
+    if (!panels.length) panels.push(initLadder(panelContext), initSpecies(panelContext));
+    refreshPanels();
+  })().finally(() => { loadingPanels = null; });
+  return loadingPanels;
 }
 
 // Which library warriors can play on the current battlefield (they compile
@@ -215,7 +239,7 @@ async function loadLibrary() {
 // switch. Yield within long solo battles as well as between warriors.
 const battlefieldKey = (s) => [s.topology ?? 'ring', s.sizeX, s.sizeY, s.sizeZ, s.coreSize, s.maxLength, s.maxProcesses, s.maxCycles, s.dialect, s.pSpace].join('/');
 function refreshLibraryFit() {
-  const key = battlefieldKey(state.settings);
+  const key = battlefieldKey(state.settings) + '/' + state.library.length;
   if (state.libraryFit?.key === key) return;
   state.libraryFit?.controller.abort();
   const job = { key, fit: new Map(), done: false, controller: new AbortController() };
@@ -397,10 +421,12 @@ function renderEditorStatus() {
   renderGutter();
 }
 
-function addSlot() {
+async function addSlot() {
   if (state.slots.length >= MAX_SLOTS) return;
   const used = new Set(state.slots.map((s) => s.libFile));
   const pick = ['scanner.red', 'vampire.red', 'imp.red', 'sweeper.red', 'stunner.red'].find((f) => !used.has(f)) || 'imp.red';
+  await loadSources([pick]);
+  if (state.slots.length >= MAX_SLOTS) return;
   const slot = makeSlot(pick);
   state.slots.push(slot);
   state.active = state.slots.length - 1;
@@ -971,10 +997,10 @@ const PRESET_FIELDS = () => [...$('setField').options].map((o) => o.value).filte
 // The battlefield the menu describes: a preset, or the custom sizes (null if invalid).
 function chosenField() {
   if ($('setField').value !== 'custom') return $('setField').value;
-  const [x, y, z] = ['setSizeX', 'setSizeY', 'setSizeZ'].map((id) => parseInt($(id).value, 10));
+  const [x, y, z] = ['setSizeX', 'setSizeY', 'setSizeZ'].map((id) => $(id).valueAsNumber);
   // The inputs' own max counts too: a row wider than it makes a canvas browsers refuse.
   const tooBig = ['setSizeX', 'setSizeY', 'setSizeZ'].some((id, i) => $(id).max && [x, y, z][i] > Number($(id).max));
-  if (![x, y, z].every(Number.isFinite) || x < 4 || y < 2 || z < 1 || tooBig || x * y * z > MAX_CELLS) return null;
+  if (![x, y, z].every(Number.isSafeInteger) || x < 4 || y < 2 || z < 1 || tooBig || x * y * z > MAX_CELLS) return null;
   return `torus:${x}x${y}${z > 1 ? `x${z}` : ''}`;
 }
 function renderCustomField() {
@@ -1002,7 +1028,7 @@ function applySettings(values) {
   stopRunning(); discardLive();
   state.settings = { ...state.settings, ...values };
   state.view3d = undefined;          // each battlefield opens in its natural view
-  safeSet(SETTINGS_KEY, state.settings);
+  if (!state.preview) safeSet(SETTINGS_KEY, state.settings);
   renderSettings();
   renderer.layout(state.settings.coreSize, state.vm?.geo ?? null);
   state.vm = null;
@@ -1176,7 +1202,15 @@ function wireMobile() {
 function wireEvents() {
 
   state.picker = initPicker({ library: () => state.library, fits: libraryFits, onPick: pickLibrary });
-  $('libraryBtn').addEventListener('click', () => state.picker.open());
+  $('libraryBtn').addEventListener('click', () => {
+    state.picker.open();
+    prepareLibraryPanels().catch(error => log(escapeHtml(error.message)));
+  });
+  for (const id of ['ladderCard', 'speciesCard']) $(id).addEventListener('toggle', () => {
+    if ($(id).open && (!panels.length || state.library.length < catalog.length)) {
+      prepareLibraryPanels().catch(error => log(escapeHtml(error.message)));
+    }
+  });
 
   $('languageSelect').addEventListener('change', (e) => {
     const slot = activeSlot();
@@ -1334,14 +1368,22 @@ function wireEvents() {
   });
   if (safeGet('zorewars.shape') === 'torus') showShape('torus');
 
+  $('keepRoster').addEventListener('click', () => {
+    if (safeGet(STORAGE_KEY)?.length && !confirm('Replace your saved roster with these warriors?')) return;
+    state.preview = false;
+    saveSlots();
+    safeSet(SETTINGS_KEY, state.settings);
+    $('previewRoster').hidden = true;
+  });
   $('tourBtn').addEventListener('click', () => runTournament(state, $));
 
   $('applySettings').addEventListener('click', () => {
     const v = {};
     for (const [k, id] of Object.entries(SETTING_INPUTS)) {
-      const n = parseInt($(id).value, 10);
-      if (!Number.isFinite(n) || n < +$(id).min) { $(id).focus(); return; }
-      v[k] = n;
+      const input = $(id);
+      if (input.disabled) continue;
+      if (!Number.isSafeInteger(input.valueAsNumber) || !input.reportValidity()) { input.focus(); return; }
+      v[k] = input.valueAsNumber;
     }
     const field = chosenField();
     if (!field) { $('setSizeX').focus(); return; }
@@ -1409,24 +1451,35 @@ async function boot() {
   loadClassics();
   renderer.layout(state.settings.coreSize, state.vm?.geo ?? null);
   let libraryError = null;
+  const saved = safeGet(STORAGE_KEY);
+  const params = new URLSearchParams(location.search);
+  const linked = (params.get('load') || '').split(',').map(file => file.trim()).filter(Boolean);
   showOverlay('Loading…', 'Fetching the warrior library');   // replaced by the first round
   try {
-    await loadLibrary();
+    const response = await fetch('../warriors/index.json');
+    if (!response.ok) throw new Error(`Library index: HTTP ${response.status}`);
+    catalog = await response.json();
+    const requested = linked.filter(file => catalog.some(entry => entry.file === file)).slice(0, MAX_SLOTS);
+    const files = params.get('url') ? [params.get('vs'), 'dwarf.red']
+      : requested.length ? [...requested, ...(requested.length === 1 ? ['dwarf.red', 'imp.red'] : [])]
+      : Array.isArray(saved) && saved.length ? saved.map(slot => slot.libFile)
+      : ['dwarf.red', 'mice.red'];
+    const failures = await loadSources(files);
+    libraryError = failures[0]?.reason;
   } catch (e) {
     libraryError = e;
     console.error(e);
   }
-  panels.push(initLadder(panelContext), initSpecies(panelContext));
-  const saved = safeGet(STORAGE_KEY);
+  if ($('ladderCard').open || $('speciesCard').open) prepareLibraryPanels().catch(error => log(escapeHtml(error.message)));
   // ?url=<archive file>&vs=silk.red imports an original to fight a library
   // warrior (the encyclopedia's Hall of Fame links here).
-  const params = new URLSearchParams(location.search);
-  const startup = {state,libraryEntry,makeSlot,applySettings,saveSlots,maxSlots:MAX_SLOTS,
+  const requested = linked.filter(file => libraryEntry(file)).slice(0, MAX_SLOTS);
+  state.preview = !!params.get('url') || requested.length > 0;
+  $('previewRoster').hidden = !state.preview;
+  const startup = {state,libraryEntry,makeSlot,applySettings,maxSlots:MAX_SLOTS,
     clearQuery: () => history.replaceState(null, '', location.pathname)};
   const pendingImport = initializeRemoteImport(params, startup);
   // ?load=imp.red,dwarf.red opens library warriors (used by the encyclopedia).
-  const requested = (new URLSearchParams(location.search).get('load') || '')
-    .split(',').map((f) => f.trim()).filter((f) => libraryEntry(f)).slice(0, MAX_SLOTS);
   if (!pendingImport) initializeLocalSlots(saved, requested, startup);
   renderEditor();
   if (pendingImport) {
@@ -1440,6 +1493,7 @@ async function boot() {
   await Promise.all(state.slots.map((s) => compileSlot(s)));
   state.booting = false;
   newRound();
+  refreshLibraryFit();
   // After the first round is set up, so it stays visible.
   if (libraryError) log('<b style="color:var(--bad)">Could not load the warrior library.</b> Serve the project with "npm start" rather than opening the file directly, then reload.');
   requestAnimationFrame(frame);

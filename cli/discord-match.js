@@ -2,10 +2,19 @@ import { parentPort, workerData } from 'node:worker_threads';
 import { assemble } from '../src/engine/assembler.js';
 import { runMatch } from '../src/engine/battle.js';
 import { RULESETS } from '../src/engine/constants.js';
+import { readFileSync } from 'node:fs';
+import { createWasmRingKernel, ringDuelWasmURL } from '../src/engine/ring-duel-wasm.js';
 import { createHash } from 'node:crypto';
 
 const { files, rules, rounds, seed, members } = workerData;
 const settings = { ...RULESETS[rules], rounds };
+let createRingKernel;
+try {
+  createRingKernel = createWasmRingKernel(new WebAssembly.Module(readFileSync(ringDuelWasmURL)));
+} catch {
+  // Hosts without a loadable Wasm module use the JavaScript interpreter.
+}
+const matchOptions = { seed, executionHistory: false, createRingKernel };
 const warriors = files.map(({ source, filename }) => {
   const warrior = assemble(source, settings);
   if (warrior.name === 'Unnamed') warrior.name = filename;
@@ -30,12 +39,12 @@ if (errors.length) {
       if (!opponent.ok) throw new Error('Saved hill warrior failed to assemble');
       const [first, second] = [id, member.id].sort();
       const pair = first === id ? [warrior, opponent] : [opponent, warrior];
-      const { warriors: scores } = runMatch(pair, settings, { seed, executionHistory: false });
+      const { warriors: scores } = runMatch(pair, settings, matchOptions);
       return { first, second, rounds, seed, scores: scores.map(({ wins, losses, ties, score }) => ({ wins, losses, ties, score })) };
     });
     parentPort.postMessage({ entry, matches });
   }
 } else {
-  const { warriors: scores } = runMatch(warriors, settings, { seed, executionHistory: false });
+  const { warriors: scores } = runMatch(warriors, settings, matchOptions);
   parentPort.postMessage({ scores });
 }

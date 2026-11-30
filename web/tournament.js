@@ -60,7 +60,7 @@ export function runTournament(state, $) {
         // In batches, so the table and the bar fill in as it goes and Stop
         // keeps what was played. P-space lives inside one match, so those
         // rules still play as a single batch.
-        const batch = settings.pSpace ? rounds : 25;
+        const batch = settings.pSpace === false ? 25 : rounds;
         for (let at = 0; at < rounds; at += batch) {
           const roundOptions = plan.slice(at, at + batch);
           const result = await pool.match({ a: warriors[0], b: warriors[1], settings: { ...settings, rounds: roundOptions.length }, details: true, roundOptions });
