@@ -6,7 +6,7 @@ test('remote startup retains archive precedence, opponent fallback and length ru
  c=context();initializeRemoteImport(new URLSearchParams({url:'https://example.test/a.red'}),c);assert.equal(c.calls[0][1].coreSize,8000);
 });
 test('local startup restores saved state or library links and defaults',()=>{
- for(const requested of [['imp.red'],['dwarf.red'],['imp.red','dwarf.red']]){const c=context();initializeLocalSlots([],requested,c);assert.equal(c.state.slots.length,2);assert.deepEqual(c.calls[0],['save']);assert.deepEqual(c.calls[1],['clear']);}
+ for(const requested of [['imp.red'],['dwarf.red'],['imp.red','dwarf.red']]){const c=context();initializeLocalSlots([],requested,c);assert.equal(c.state.slots.length,2);assert.deepEqual(c.calls,[['clear']]);}
  let c=context();initializeLocalSlots([{source:'saved',compiled:'stale',token:8}],[],c);assert.equal(c.state.slots[0].compiled,null);assert.equal(c.state.slots[0].source,'saved');assert.deepEqual(c.calls,[]);
  c=context();initializeLocalSlots(null,[],c);assert.deepEqual(c.state.slots.map(s=>s.libFile),['dwarf.red','mice.red']);
 });

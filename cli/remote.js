@@ -44,10 +44,17 @@ export function parseWarriorUrl(text, { anyHost = false } = {}) {
 }
 
 export async function fetchWarriorText(text, options = {}) {
-  const url = parseWarriorUrl(text, options);
-  const res = await fetch(url, { redirect: 'follow', signal: AbortSignal.timeout(TIMEOUT_MS) });
-  // Redirects must also stay on the allowed hosts.
-  parseWarriorUrl(res.url || url.href, options);
+  let url = parseWarriorUrl(text, options);
+  const signal = AbortSignal.timeout(TIMEOUT_MS);
+  let res;
+  for (let hops = 0; ; hops++) {
+    res = await fetch(url, { redirect: 'manual', signal });
+    if (![301, 302, 303, 307, 308].includes(res.status)) break;
+    const location = res.headers.get('location');
+    await res.body?.cancel();
+    if (!location || hops >= 5) throw new Error('Invalid or excessive archive redirects');
+    url = parseWarriorUrl(new URL(location, url).href, options);
+  }
   if (!res.ok) throw new Error(`${url.href}: HTTP ${res.status}`);
   const type = res.headers.get('content-type') || '';
   if (type && !/^text\/|application\/octet-stream/.test(type)) throw new Error(`${url.href}: not a text file (${type})`);

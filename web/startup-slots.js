@@ -23,11 +23,10 @@ export function initializeRemoteImport(params, {state,libraryEntry,makeSlot,appl
   return remote;
 }
 
-export function initializeLocalSlots(saved, requested, {state,libraryEntry,makeSlot,saveSlots,applySettings,clearQuery,maxSlots:MAX_SLOTS=4}) {
+export function initializeLocalSlots(saved, requested, {state,libraryEntry,makeSlot,applySettings,clearQuery,maxSlots:MAX_SLOTS=4}) {
   if (requested.length) {
     if (requested.length === 1) requested.push(requested[0] === 'dwarf.red' ? 'imp.red' : 'dwarf.red');
     state.slots = requested.map((f) => makeSlot(f));
-    saveSlots();
     clearQuery();
     // The first warrior's battlefield: a plane or 3D warrior opens on its own.
     const field = libraryEntry(requested[0]).battlefield ?? 'ring';

@@ -2,6 +2,7 @@ import { randomInt, timingSafeEqual } from 'node:crypto';
 import { createServer } from 'node:http';
 import { fileURLToPath } from 'node:url';
 import { Worker } from 'node:worker_threads';
+import { deliverDiscordReply } from '../src/engine/discord-reply.js';
 import { RULESETS } from '../src/engine/constants.js';
 import { HILLS, HILL_ROUNDS, HILL_SEED, HILL_SIZE, display, ladderCommand, submitCommand } from '../src/engine/discord-hills.js';
 import { discordConfigured, isSnowflake, verifyDiscordSignature } from '../src/engine/discord-verify.js';
@@ -260,19 +261,13 @@ export function createDiscordServer({ applicationId, guildId, publicKey, hillSec
       } catch (error) {
         content = error instanceof BattleError ? error.message : 'The arena could not finish this match. Try again.';
         recordArena('arena_match_failed', observation, { durationMs: Math.round(performance.now() - started) });
+      } finally {
+        active--;
       }
-      const callback = await fetch(`${API}/webhooks/${applicationId}/${encodeURIComponent(interaction.token)}/messages/@original`, {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(message(content)),
-        signal: AbortSignal.timeout(8000),
-      });
-      recordArena('discord_reply', observation, { status: callback.status, durationMs: Math.round(performance.now() - started) });
-      await callback.body?.cancel();
+      const status = await deliverDiscordReply(applicationId, interaction.token, content, { send: fetch });
+      recordArena('discord_reply', observation, { status, durationMs: Math.round(performance.now() - started) });
     } catch {
       recordArena('discord_reply_failed', observation, { durationMs: Math.round(performance.now() - started) });
-    } finally {
-      active--;
     }
   }
 

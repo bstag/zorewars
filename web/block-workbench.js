@@ -235,6 +235,7 @@ function renderInspector() {
       node.P[key] = Number.isFinite(input.valueAsNumber) ? input.valueAsNumber : null;
       input.setAttribute('aria-invalid', String(!input.validity.valid));
       invalidateBuild();
+      saveStack();
     });
     label.append(input, element('small', `${min} to ${max}${def.roles[key] ? ` · ${def.roles[key]}` : ''}`));
     params.append(label);

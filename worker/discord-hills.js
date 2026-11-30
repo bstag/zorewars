@@ -35,12 +35,29 @@ function rank(entries, matches) {
   return [...scores.values()].sort((a, b) => b.points - a.points || a.joined - b.joined);
 }
 
-export async function readStandings(db, hill) {
-  const { entries, matches } = await readHill(db, hill);
+function standingsRows(entries, matches) {
   // author: from the warrior's ;author line (absent on entries made before it was kept).
   return rank(entries, matches).map(({ name, author, wins, losses, ties, points, rounds }, i) => ({
     rank: i + 1, name, author: author && author !== 'Anonymous' ? author : '', wins, losses, ties, pointsPerRound: rounds ? points / rounds : null,
   }));
+}
+
+function encodeStandings(version, rows) {
+  return JSON.stringify({ version, revision: HILL_REVISION, rows });
+}
+
+export async function readStandings(db, hill) {
+  const row = await db.prepare('SELECT version, standings FROM discord_hills WHERE hill = ?').bind(hill).first();
+  if (!row) throw new Error('Hill schema has not been initialized');
+  const summary = JSON.parse(row.standings ?? 'null');
+  if (summary?.version === row.version && summary.revision === HILL_REVISION) return summary.rows;
+  // Old writers and the hill reset command advance version. Rebuild once,
+  // guarded against a simultaneous submission.
+  const { version, entries, matches } = await readHill(db, hill);
+  const rows = standingsRows(entries, matches);
+  await db.prepare('UPDATE discord_hills SET standings = ? WHERE hill = ? AND version = ?')
+    .bind(encodeStandings(version, rows), hill, version).run();
+  return rows;
 }
 
 export function standingsMessage(hill, rows) {
@@ -80,8 +97,9 @@ export async function submitToHill(db, hill, interactionId, attachment, score, r
     matches: retainedMatches,
     receipts: [...state.receipts.slice(-99), { id: interactionId, content }],
   };
-  const write = await db.prepare('UPDATE discord_hills SET version = version + 1, state = ? WHERE hill = ? AND version = ?')
-    .bind(JSON.stringify(next), hill, state.version).run();
+  const summary = encodeStandings(state.version + 1, standingsRows(entries, retainedMatches));
+  const write = await db.prepare('UPDATE discord_hills SET version = version + 1, state = ?, standings = ? WHERE hill = ? AND version = ?')
+    .bind(JSON.stringify(next), summary, hill, state.version).run();
   if (write.meta.changes) return finish(position > HILL_SIZE ? 'missed_cut' : 'admitted', content);
   const current = await readHill(db, hill);
   const saved = current.receipts.find(item => item.id === interactionId);
