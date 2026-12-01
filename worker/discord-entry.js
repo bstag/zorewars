@@ -2,6 +2,54 @@ import { DurableObject } from 'cloudflare:workers';
 import { handleDiscord, sendToBattleOrigin } from './discord.js';
 import { publicStandings } from './discord-hills.js';
 
+import { deliverDiscordReply } from '../src/engine/discord-reply.js';
+import { isSnowflake } from '../src/engine/discord-verify.js';
+
+// One alarm per interaction. The token and result expire together.
+export class DiscordReply extends DurableObject {
+  async schedule(reply) {
+    await this.ctx.storage.transaction(async txn => {
+      await txn.put('reply', reply);
+      await txn.setAlarm(reply.retryAt);
+    });
+  }
+
+  async alarm() {
+    const reply = await this.ctx.storage.get('reply');
+    if (!reply) return;
+    let status;
+    if (Date.now() < reply.expiresAt) {
+      status = await deliverDiscordReply(this.env.DISCORD_APPLICATION_ID, reply.token, reply.content, {
+        expiresAt: reply.expiresAt, defer: next => this.schedule(next),
+      }).catch(() => 503);
+      if (status === 202) return;
+      if (status >= 500 && Date.now() + 5000 < reply.expiresAt) {
+        await this.ctx.storage.setAlarm(Date.now() + 5000);
+        return;
+      }
+    }
+    await this.ctx.storage.delete('reply');
+    console.info({ event: 'delayed_discord_reply', status: status ?? 'expired' });
+  }
+}
+
+// The container can hand a rate-limited result back to the Worker before sleeping.
+async function scheduleContainerReply(request, env) {
+  if (request.method !== 'POST' || !env.DISCORD_HILL_SECRET ||
+      request.headers.get('Authorization') !== 'Bearer ' + env.DISCORD_HILL_SECRET) {
+    return new Response('Unauthorized', { status: 401 });
+  }
+  const { id, token, content, retryAt, expiresAt } = await request.json();
+  const now = Date.now();
+  if (!isSnowflake(id) || typeof token !== 'string' || !token || token.length > 1024 ||
+      typeof content !== 'string' || content.length > 2000 || !Number.isSafeInteger(retryAt) ||
+      !Number.isSafeInteger(expiresAt) || retryAt >= expiresAt || expiresAt <= now || expiresAt > now + 15 * 60_000) {
+    return new Response('Invalid reply', { status: 400 });
+  }
+  await env.DISCORD_REPLIES.getByName(id).schedule({ token, content, retryAt, expiresAt });
+  return new Response(null, { status: 202 });
+}
+
 const PORT = 8788;
 const IDLE_MS = 60000;
 
@@ -19,6 +67,7 @@ export class BattleContainer extends DurableObject {
           DISCORD_APPLICATION_ID: this.env.DISCORD_APPLICATION_ID,
           DISCORD_GUILD_ID: this.env.DISCORD_GUILD_ID,
           DISCORD_PUBLIC_KEY: this.env.DISCORD_PUBLIC_KEY,
+          DISCORD_REPLY_RELAY: 'https://battle.zorewar.app/internal/discord-reply',
           DISCORD_HILL_SECRET: this.env.DISCORD_HILL_SECRET ?? '',
         },
       });
@@ -46,6 +95,7 @@ export class BattleContainer extends DurableObject {
 export default {
   async fetch(request, env, ctx) {
     const pathname = new URL(request.url).pathname;
+    if (pathname === '/internal/discord-reply') return scheduleContainerReply(request, env);
     if (pathname.startsWith('/ladder/')) {
       const started = performance.now();
       // The page's Cache-Control (30 s) decides how long this copy is served.

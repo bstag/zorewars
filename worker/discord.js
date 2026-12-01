@@ -20,7 +20,7 @@ async function readBody(request) {
   return bytes.subarray(0, length);
 }
 
-async function finishDeferred(interaction, forwarded, send, observation) {
+async function finishDeferred(interaction, forwarded, send, observation, defer) {
   let content = 'The arena is temporarily unavailable. Try again in a moment.';
   try {
     const response = await send(forwarded);
@@ -35,11 +35,11 @@ async function finishDeferred(interaction, forwarded, send, observation) {
   } catch {
     console.error({ event: 'battle_origin_failed', ...observation });
   }
-  await postResult(interaction, content, observation);
+  await postResult(interaction, content, observation, defer);
 }
 
-async function postResult(interaction, content, observation) {
-  const status = await deliverDiscordReply(interaction.application_id, interaction.token, content);
+async function postResult(interaction, content, observation, defer) {
+  const status = await deliverDiscordReply(interaction.application_id, interaction.token, content, { defer });
   const log = status >= 200 && status < 300 ? console.info : console.warn;
   log({ event: 'discord_reply', ...observation, status });
 }
@@ -71,6 +71,7 @@ export async function handleDiscord(request, env, ctx, send) {
     return new Response('Unsupported interaction', { status: 400 });
   }
 
+  const defer = env.DISCORD_REPLIES && (reply => env.DISCORD_REPLIES.getByName(interaction.id).schedule(reply));
   const requestId = crypto.randomUUID();
   const observation = { requestId, command: interaction.data.name };
   if (interaction.data.name !== 'battle') {
@@ -90,7 +91,7 @@ export async function handleDiscord(request, env, ctx, send) {
           console.error({ event: 'ladder_read_failed', ...observation, hill, reason: String(error?.message ?? error) });
           return 'Could not read the hill standings. Try again shortly.';
         })
-        .then(content => postResult(interaction, content, observation))
+        .then(content => postResult(interaction, content, observation, defer))
         .catch(() => console.error({ event: 'discord_reply_failed', ...observation, hill })));
       return Response.json({ type: 5 });
     }
@@ -113,7 +114,7 @@ export async function handleDiscord(request, env, ctx, send) {
     }, requestId).catch((error) => {
       console.error({ event: 'hill_submission_failed', ...observation, hill, reason: String(error?.message ?? error) });
       return 'The hill could not accept this submission. Try again shortly.';
-    }).then(content => postResult(interaction, content, observation))
+    }).then(content => postResult(interaction, content, observation, defer))
       .catch(() => console.error({ event: 'discord_reply_failed', ...observation, hill })));
     return Response.json({ type: 5 });
   }
@@ -129,7 +130,7 @@ export async function handleDiscord(request, env, ctx, send) {
     },
     body,
   });
-  ctx.waitUntil(finishDeferred(interaction, forwarded, send, observation)
+  ctx.waitUntil(finishDeferred(interaction, forwarded, send, observation, defer)
     .catch(() => console.error({ event: 'discord_reply_failed', ...observation })));
   return Response.json({ type: 5 });
 }

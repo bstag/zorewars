@@ -7,7 +7,7 @@ import {recordArenaReplay} from './recorded-replay.js';
 import {initializeRemoteImport,initializeLocalSlots} from './startup-slots.js';
 import {advanceFrame,sceneNeedsDraw} from './frame-policy.js';
 import {paintInspector} from './inspector.js';
-import {compileSource,canStartEditedRound,publishCompilation} from './compile-source.js';
+import {compileSource,canStartEditedRound,invalidateCompilation,publishCompilation} from './compile-source.js';
 import {createJsGenerator} from './js-generator.js';
 import {safeGet,safeSet} from './storage.js';
 import {runTournament} from './tournament.js';
@@ -215,22 +215,11 @@ async function loadSources(files) {
   return results.filter(result => result.status === 'rejected');
 }
 
-let loadingPanels;
-async function prepareLibraryPanels() {
-  if (!loadingPanels) loadingPanels = (async () => {
-    const failures = await loadSources(catalog.map(entry => entry.file));
-    refreshLibraryFit();
-    renderLibrarySelect();
-    if (failures.length) {
-      const message = `Could not load ${failures.length} library files. Reopen the panel to retry.`;
-      $('ladderStatus').textContent = $('speciesInfo').textContent = message;
-      log(message);
-      return;
-    }
-    if (!panels.length) panels.push(initLadder(panelContext), initSpecies(panelContext));
-    refreshPanels();
-  })().finally(() => { loadingPanels = null; });
-  return loadingPanels;
+async function prepareLibrarySources(files) {
+  const failures = await loadSources(files);
+  refreshLibraryFit();
+  renderLibrarySelect();
+  return failures;
 }
 
 // Which library warriors can play on the current battlefield (they compile
@@ -298,14 +287,16 @@ function generating(source, on) {
 
 const generateJsInWorker = createJsGenerator();
 async function compileSlot(slot) {
-  const token = ++slot.token;
-  slot.status = 'compiling';
+  clearTimeout(slot.compileTimer);
+  const token = invalidateCompilation(slot);
+  if ($('ladderCard').open) ladderPanel?.refreshChallenge();
   if (slot === activeSlot()) renderEditorStatus();
   const source = slot.source;
-  const hung = slot.language !== 'redcode' && (safeGet(GENERATING_KEY) || []).includes(source);
+  const settings = state.settings;
+  const hung = slot.language === 'javascript' && (safeGet(GENERATING_KEY) || []).includes(source);
   const result = await compileSource(source, slot.language, {
     compile, pythonReady, loadPython, generateFromPython, generateFromJS: generateJsInWorker, generating, hung,
-    getSettings: () => state.settings,
+    getSettings: () => settings,
     onPythonLoading: () => {
       slot.statusText = 'Loading Python in your browser (about 10 MB, first time only)…';
       if (slot === activeSlot()) renderEditorStatus();
@@ -391,8 +382,10 @@ function renderGutter() {
 function onSourceChange(text) {
   const slot = activeSlot();
   if (!slot) return;                       // typed before the slots were set up
+  invalidateCompilation(slot);
   slot.source = text;
   slot.edited = true;
+  if ($('ladderCard').open) ladderPanel?.refreshChallenge();
   saveSlotsSoon();
   scheduleCompile(slot, slot.language === 'python' ? 900 : 250);
 }
@@ -1039,6 +1032,7 @@ function applySettings(values) {
   // with every slot compiled for the new rules.
   for (const s of state.slots) s.status = 'compiling';
   state.slots.forEach((s) => compileSlot(s));
+  refreshPanels();
   refreshLibraryFit();
 }
 
@@ -1204,12 +1198,9 @@ function wireEvents() {
   state.picker = initPicker({ library: () => state.library, fits: libraryFits, onPick: pickLibrary });
   $('libraryBtn').addEventListener('click', () => {
     state.picker.open();
-    prepareLibraryPanels().catch(error => log(escapeHtml(error.message)));
-  });
-  for (const id of ['ladderCard', 'speciesCard']) $(id).addEventListener('toggle', () => {
-    if ($(id).open && (!panels.length || state.library.length < catalog.length)) {
-      prepareLibraryPanels().catch(error => log(escapeHtml(error.message)));
-    }
+    prepareLibrarySources(catalog.map(entry => entry.file)).then(failures => {
+      if (failures.length) log('Some warriors could not be loaded. Reopen the picker to retry.');
+    }).catch(error => log(escapeHtml(error.message)));
   });
 
   $('languageSelect').addEventListener('change', (e) => {
@@ -1403,7 +1394,7 @@ function wireEvents() {
     renderCustomField();
   });
   for (const id of ['setSizeX', 'setSizeY', 'setSizeZ']) $(id).addEventListener('input', renderCustomField);
-  $('resetSettings').addEventListener('click', () => applySettings({ ...DEFAULT_SETTINGS, ...fieldSettings('ring'), ...NO_HILL_RULES }));
+  $('resetSettings').addEventListener('click', () => applySettings(battlefieldSettings('ring')));
   // Hill rules: a standard hill's settings on the classic ring (94nop, '88
   // with its syntax checks, limited process, 94x); none of them has P-space.
   $('setRules').addEventListener('change', () => {
@@ -1433,9 +1424,9 @@ function wireEvents() {
 // ---------------------------------------------------------------- boot
 
 // Ladder and species map cards (web/ladder.js).
-const panels = [];
-const panelContext = { library: () => state.library, slots: () => state.slots, activeSlot: () => activeSlot(), settings: () => state.settings };
-function refreshPanels() { for (const p of panels) p.refresh(); }
+let ladderPanel, speciesPanel;
+const panelContext = { catalog: () => catalog, loadSources: prepareLibrarySources, library: () => state.library, slots: () => state.slots, activeSlot: () => activeSlot(), settings: () => state.settings };
+function refreshPanels() { ladderPanel?.refresh(); speciesPanel?.refresh(); }
 
 async function boot() {
   const savedSettings = safeGet(SETTINGS_KEY);
@@ -1470,7 +1461,8 @@ async function boot() {
     libraryError = e;
     console.error(e);
   }
-  if ($('ladderCard').open || $('speciesCard').open) prepareLibraryPanels().catch(error => log(escapeHtml(error.message)));
+  ladderPanel = initLadder(panelContext);
+  speciesPanel = initSpecies(panelContext);
   // ?url=<archive file>&vs=silk.red imports an original to fight a library
   // warrior (the encyclopedia's Hall of Fame links here).
   const requested = linked.filter(file => libraryEntry(file)).slice(0, MAX_SLOTS);

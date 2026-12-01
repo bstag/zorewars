@@ -31,7 +31,7 @@ function limitsHint(compiled, current) {
   const len = compiled.errors?.map(e => /is (\d+) instructions long/.exec(e.message)).find(Boolean);
   if (!core && !len) return null;
   let settings = { ...current };
-  if (core && +core[1] === 55440) settings = { ...settings, ...HILL_94X };
+  if (core && +core[1] === 55440) settings = { ...settings, ...NO_HILL_RULES, ...HILL_94X };
   else if (core) settings.coreSize = +core[1];
   if (len) settings.maxLength = Math.max(settings.maxLength, +len[1]);
   if (settings.coreSize === current.coreSize && settings.maxLength === current.maxLength) return null;
