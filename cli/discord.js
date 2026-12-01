@@ -138,7 +138,7 @@ function scoreboard({ scores, errors }, { rules, rounds, seed }) {
   return [`**ZoreWars · ${winner}**`, ...rows, `${rules.toUpperCase()} · ${rounds} rounds · Seed \`${seed}\``].join('\n');
 }
 
-export function createDiscordServer({ applicationId, guildId, publicKey, hillSecret, fetch = globalThis.fetch }) {
+export function createDiscordServer({ applicationId, guildId, publicKey, hillSecret, replyRelay, fetch = globalThis.fetch }) {
   if (!discordConfigured(applicationId, guildId, publicKey)) {
     throw new Error('Set DISCORD_APPLICATION_ID, DISCORD_GUILD_ID and DISCORD_PUBLIC_KEY.');
   }
@@ -264,7 +264,16 @@ export function createDiscordServer({ applicationId, guildId, publicKey, hillSec
       } finally {
         active--;
       }
-      const status = await deliverDiscordReply(applicationId, interaction.token, content, { send: fetch });
+      const defer = replyRelay && hillSecret && (async completed => {
+        const response = await fetch(replyRelay, {
+          method: 'POST', redirect: 'error', signal: AbortSignal.timeout(3500),
+          headers: { Authorization: 'Bearer ' + hillSecret, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ ...completed, id: interaction.id }),
+        });
+        await response.body?.cancel();
+        if (!response.ok) throw new Error('Could not schedule Discord reply');
+      });
+      const status = await deliverDiscordReply(applicationId, interaction.token, content, { send: fetch, defer });
       recordArena('discord_reply', observation, { status, durationMs: Math.round(performance.now() - started) });
     } catch {
       recordArena('discord_reply_failed', observation, { durationMs: Math.round(performance.now() - started) });
@@ -298,7 +307,7 @@ async function main() {
       console.log(`Registered /${command.name} in the test server.`);
     }
   } else if (process.argv.length === 2) {
-    const server = createDiscordServer({ applicationId, guildId, publicKey, hillSecret });
+    const server = createDiscordServer({ applicationId, guildId, publicKey, hillSecret, replyRelay: process.env.DISCORD_REPLY_RELAY });
     server.listen(Number(PORT), () => console.log(`ZoreWars Discord endpoint listening on port ${server.address().port}${ENDPOINT}`));
   } else {
     throw new Error('Usage: node cli/discord.js [register]');

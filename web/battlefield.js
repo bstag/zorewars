@@ -11,7 +11,7 @@ export function fieldSettings(key) {
   return { topology: 'torus', sizeX: x, sizeY: y, sizeZ: z, coreSize: x * y * z };
 }
 
-export const NO_HILL_RULES = Object.freeze({ rulesName: '', dialect: undefined, pSpace: undefined, assertErrors: undefined });
+export const NO_HILL_RULES = Object.freeze({ rulesName: '', dialect: undefined, pSpace: undefined, pSpaceSize: undefined, assertErrors: undefined, loadSeparation: undefined, hillMaxLength: undefined });
 
 // A battlefield with standard rules; the ring also restores its default sizes.
 export function battlefieldSettings(field) {

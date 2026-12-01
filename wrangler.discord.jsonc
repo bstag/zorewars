@@ -30,6 +30,7 @@
 	],
 	"durable_objects": {
 		"bindings": [
+			{ "name": "DISCORD_REPLIES", "class_name": "DiscordReply" },
 			{
 				"name": "BATTLE_CONTAINER",
 				"class_name": "BattleContainer"
@@ -42,7 +43,8 @@
 			"new_sqlite_classes": [
 				"BattleContainer"
 			]
-		}
+		},
+		{ "tag": "v2", "new_sqlite_classes": ["DiscordReply"] }
 	],
 	"d1_databases": [
 		{

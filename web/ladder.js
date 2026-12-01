@@ -42,6 +42,7 @@ const hash = (s) => { let h = 2166136261; for (let i = 0; i < s.length; i++) h =
 // ctx: { library(), slots(), activeSlot(), settings() }
 export function initLadder(ctx) {
   let ladder = null;
+  let loadingSources = null;
   let job = null;          // the match runner currently going, if any
 
   const compileMember = (m) => {
@@ -53,13 +54,13 @@ export function initLadder(ctx) {
 
   function load() {
     const saved = savedLadders()[rulesKey(ctx.settings())];
-    const lib = ctx.library();
+    const lib = (ctx.catalog ?? ctx.library)();
     if (saved && Array.isArray(saved.members)) {
       // Library members are stored by file; their source comes from the library.
       const members = saved.members.map((m) => {
         if (m.origin !== 'library' || m.source) return m;
         const e = lib.find((x) => `lib:${x.file}` === m.id);
-        return e && { ...m, source: e.source, language: e.language };
+        return { ...m, source: e?.source, language: e?.language ?? m.language };
       }).filter(Boolean);
       return { ...saved, members };
     }
@@ -119,10 +120,14 @@ export function initLadder(ctx) {
     $('ladderTable').innerHTML = `<table class="results ladder"><thead><tr><th>#</th><th>Warrior</th><th title="Points per round against the rest of the ladder (win 3, tie 1)">Pts</th>${extra}<th title="Challenges survived since joining">Age</th></tr></thead><tbody>${
       rows.map((r, i) => `<tr${r.m.origin === 'you' ? ' class="you"' : ''} title="${r.w} wins, ${r.l} losses, ${r.t} ties"><td>${i + 1}</td><td class="name">${r.m.origin === 'you' ? '<span class="dot" style="background:var(--accent)"></span>' : ''}${esc(r.m.name)}</td><td>${r.n ? r.pts.toFixed(2) : '…'}</td>${cells(r)}<td>${r.m.age}</td></tr>`).join('')
     }</tbody></table>`;
+    refreshChallenge();
+  }
+
+  function refreshChallenge() {
     const slot = ctx.activeSlot();
-    const name = slot?.compiled?.ok ? slot.compiled.name : null;
+    const name = slot?.status === 'ok' && slot.compiled?.ok ? slot.compiled.name : null;
     $('ladderChallenge').textContent = job ? 'Stop' : name ? `Challenge with ${name}` : 'Challenge';
-    $('ladderChallenge').disabled = !job && !name;
+    $('ladderChallenge').disabled = !job && (!name || !sourcesReady());
   }
 
   // Submit independent matches together. Each match keeps its own sequential
@@ -175,7 +180,32 @@ export function initLadder(ctx) {
   const roundsWanted = () => Math.max(2, Math.min(200, parseInt($('ladderRounds').value, 10) || 20));
 
   // Matches between members that have never played (a fresh ladder, or a reset).
+  function sourcesReady() {
+    return ladder && ladder.members.every(member => member.source !== undefined);
+  }
+
   async function fillGaps(then) {
+    if (!sourcesReady()) {
+      if (loadingSources === ladder) return;
+      const current = loadingSources = ladder;
+      const missing = current.members.filter(member => member.source === undefined && member.origin === 'library');
+      render('Loading ladder opponents.');
+      try {
+        await ctx.loadSources(missing.map(member => member.id.slice(4)));
+        if (current !== ladder || current.rules !== rulesKey(ctx.settings())) return;
+        for (const member of missing) {
+          member.source = ctx.library().find(entry => 'lib:' + entry.file === member.id)?.source;
+        }
+        if (!sourcesReady()) {
+          render('An opponent could not be loaded. Reopen the ladder to retry.');
+          return;
+        }
+        if (!$('ladderCard').open) return;
+        render('');
+      } finally {
+        if (loadingSources === current) loadingSources = null;
+      }
+    }
     const legacy = ladder.members.filter(m => m.language === 'python' && m.redcode === undefined);
     if (legacy.length) {
       const current = ladder;
@@ -215,11 +245,12 @@ export function initLadder(ctx) {
   function challenge() {
     if (job) { job.cancel = true; job.pool?.close(); return; }
     const slot = ctx.activeSlot();
-    if (!slot?.compiled?.ok) return;
+    if (!sourcesReady() || slot?.status !== 'ok' || !slot.compiled?.ok || ladder.rules !== rulesKey(ctx.settings())) return;
     const { compiled: w, source, language } = slot;
     const id = `you:${hash(slot.language + '\n' + slot.source)}`;
     if (ladder.members.some((m) => m.id === id)) { render(`${esc(w.name)} is already on the ladder, unchanged.`); return; }
     fillGaps(() => {
+      if (ctx.activeSlot() !== slot || slot.compiled !== w || slot.source !== source || slot.language !== language) return;
       // An earlier version of the same warrior steps aside for the new one.
       // It is set aside, not dropped: a stopped or failed challenge puts it back.
       const old = ladder.members.find((m) => m.origin === 'you' && m.name === w.name);
@@ -266,7 +297,7 @@ export function initLadder(ctx) {
   }
 
   function reset() {
-    if (job) return;
+    if (job || !ladder) return;
     const { [rulesKey(ctx.settings())]: dropped, ...rest } = savedLadders();
     safeSet(LADDERS_KEY, rest);
     ladder = load();
@@ -285,6 +316,7 @@ export function initLadder(ctx) {
     if (!job) fillGaps();
   });
   return {
+    refreshChallenge,
     refresh: () => {
       if (job && ladder.rules !== rulesKey(ctx.settings())) { job.cancel = true; job.pool?.close(); }
       if (!$('ladderCard').open) return;
@@ -335,10 +367,13 @@ export function initSpecies(ctx) {
     const task = { rules };
     measuring = task;
     const runner = createSimulationRunner({ cancelled: () => measuring !== task || rulesKey(ctx.settings()) !== rules });
-    const list = ctx.library().filter((e) => inLibraryFor(e, settings));
+    const wanted = (ctx.catalog ?? ctx.library)().filter(entry => inLibraryFor(entry, settings));
     const rows = [];
     $('speciesInfo').textContent = 'Measuring the library…';
-    for (const e of list) {
+    const failures = ctx.loadSources ? await ctx.loadSources(wanted.map(entry => entry.file)) : [];
+    if (measuring !== task || rulesKey(ctx.settings()) !== rules) return;
+    for (const e of wanted) {
+      if (e.source === undefined) continue;
       if (measuring !== task) return;
       let w, m;
       try {
@@ -352,7 +387,7 @@ export function initSpecies(ctx) {
     }
     if (measuring !== task || rulesKey(ctx.settings()) !== rules) return;
     measuring = null;
-    libCache = { rules, rows };
+    libCache = { rules, rows, missing: failures.length };
     then();
   }
 
@@ -389,6 +424,7 @@ export function initSpecies(ctx) {
       info = mine.map((r) => `<span class="dot" style="background:${r.color}"></span><b>${esc(r.name)}</b>: ${r.survives ? esc(r.hint) : 'kills itself when alone'} <span class="muted">(${plural(r.processes, 'process', 'processes')}, ${plural(r.coverage, 'cell', 'cells')})</span>`).join('<br>') || (ownJob ? 'Measuring your warriors…' : 'No working warriors in the editor.');
       info += '<br><span class="muted">Tap a cell to see who lives there.</span>';
     }
+    if (libCache.rules === rules && libCache.missing) info += '<br>Some library warriors could not be loaded. Reopen the map to retry.';
     $('speciesInfo').innerHTML = info;
   }
 
@@ -404,7 +440,10 @@ export function initSpecies(ctx) {
   };
   $('speciesCard').addEventListener('toggle', () => {
     if ($('speciesCard').open) refresh();
-    else { measuring = null; ownJob = null; }
+    else {
+      measuring = null; ownJob = null;
+      if (libCache.missing) libCache.rules = null;
+    }
   });
   return { refresh };
 }
